@@ -1,0 +1,10 @@
+﻿bin/
+obj/
+publish/
+.vs/
+*.db
+*.db-*
+/.env
+*.har
+*.xlsx
+__pycache__/

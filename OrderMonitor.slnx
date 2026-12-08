@@ -1,0 +1,11 @@
+﻿<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OrderMonitor.App/OrderMonitor.App.csproj" />
+    <Project Path="src/OrderMonitor.Core/OrderMonitor.Core.csproj" />
+    <Project Path="src/OrderMonitor.Infrastructure/OrderMonitor.Infrastructure.csproj" />
+    <Project Path="src/OrderMonitor.Providers.PneuStore/OrderMonitor.Providers.PneuStore.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OrderMonitor.Tests/OrderMonitor.Tests.csproj" />
+  </Folder>
+</Solution>
