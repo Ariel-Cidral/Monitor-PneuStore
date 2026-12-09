@@ -8,12 +8,13 @@ using OrderMonitor.Providers.PneuStore;
 
 namespace OrderMonitor.App;
 
-internal sealed class TorBrowser : IStoreBrowser, IDisposable
+internal sealed class TorBrowser(bool freshSession = false) : IStoreBrowser, IDisposable
 {
     private const int MarionettePort = 2828;
     private FirefoxDriver? _driver;
     private ClientWebSocket? _bidi;
     private FirefoxDriverService? _service;
+    private Process? _privateBrowser;
     private CancellationToken _cancellation;
 
     private FirefoxDriver Driver => _driver ?? throw new InvalidOperationException("O Tor Browser ainda não está conectado.");
@@ -26,6 +27,9 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
         var binary = FindTor();
         var gecko = FindGeckoDriver();
         var reuseBrowser = HasMarionetteListener();
+        if (freshSession && (reuseBrowser || IsTorOpen(binary)))
+            throw new InvalidOperationException("Feche o Tor Browser antes de iniciar a rotação de contas.");
+
         if (reuseBrowser)
         {
             if (!IsConfiguredTorListening(binary))
@@ -38,7 +42,16 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
             start.ArgumentList.Add("--marionette");
             start.ArgumentList.Add("--remote-debugging-port=0");
             start.ArgumentList.Add("--no-remote");
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("Não foi possível abrir o Tor Browser.");
+            if (freshSession)
+            {
+                start.ArgumentList.Add("--private-window");
+                start.ArgumentList.Add("about:blank");
+                _privateBrowser = Process.Start(start) ?? throw new InvalidOperationException("Não foi possível abrir o Tor Browser.");
+            }
+            else
+            {
+                using var process = Process.Start(start) ?? throw new InvalidOperationException("Não foi possível abrir o Tor Browser.");
+            }
             try { await WaitAsync(HasMarionetteListener, 30_000); }
             catch (TimeoutException ex)
             {
@@ -46,8 +59,14 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
                     "O Tor Browser não abriu a conexão de automação. Feche outra janela do Tor que esteja usando o mesmo perfil.", ex);
             }
 
-            if (!IsConfiguredTorListening(binary))
+            var browserPid = FindConfiguredTorListener(binary);
+            if (browserPid is null)
                 throw new InvalidOperationException($"O Tor Browser não assumiu a porta local {MarionettePort}.");
+            if (freshSession)
+            {
+                _privateBrowser?.Dispose();
+                _privateBrowser = Process.GetProcessById(browserPid.Value);
+            }
         }
 
         _service = FirefoxDriverService.CreateDefaultService(Path.GetDirectoryName(gecko)!, Path.GetFileName(gecko));
@@ -60,6 +79,8 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
             TimeSpan.FromSeconds(45));
         Driver.Manage().Timeouts().PageLoad = TimeSpan.FromSeconds(40);
         if (reuseBrowser) Driver.SwitchTo().NewWindow(WindowType.Tab);
+        if (freshSession && Driver.WindowHandles.Count != 1)
+            throw new InvalidOperationException("O Tor Browser abriu mais de uma janela. Feche-o e execute a rotação novamente.");
 
         Console.WriteLine("Verificando a conexão pela rede Tor…");
         await ConfirmTorAsync(ct);
@@ -170,7 +191,27 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
     private static bool HasMarionetteListener() => IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
         .Any(listener => listener.Port == MarionettePort);
 
-    private static bool IsConfiguredTorListening(string binary)
+    private static bool IsTorOpen(string binary)
+    {
+        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(binary)))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (string.Equals(process.MainModule?.FileName, Path.GetFullPath(binary), StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
+        }
+        return false;
+    }
+
+    private static bool IsConfiguredTorListening(string binary) => FindConfiguredTorListener(binary) is not null;
+
+    private static int? FindConfiguredTorListener(string binary)
     {
         var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netstat.exe"), "-ano -p tcp")
         {
@@ -179,7 +220,7 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
             CreateNoWindow = true
         };
         using var netstat = Process.Start(start);
-        if (netstat is null) return false;
+        if (netstat is null) return null;
         while (netstat.StandardOutput.ReadLine() is { } line)
         {
             var columns = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -191,13 +232,14 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
             try
             {
                 using var owner = Process.GetProcessById(pid);
-                return string.Equals(owner.MainModule?.FileName, Path.GetFullPath(binary), StringComparison.OrdinalIgnoreCase);
+                return string.Equals(owner.MainModule?.FileName, Path.GetFullPath(binary), StringComparison.OrdinalIgnoreCase)
+                    ? pid : null;
             }
-            catch (ArgumentException) { return false; }
-            catch (System.ComponentModel.Win32Exception) { return false; }
+            catch (ArgumentException) { return null; }
+            catch (System.ComponentModel.Win32Exception) { return null; }
         }
 
-        return false;
+        return null;
     }
 
     private static string FindTor()
@@ -236,6 +278,9 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
         {
             _bidi?.Dispose();
             _service?.Dispose();
+            using var browser = _privateBrowser;
+            if (browser is { HasExited: false } && browser.CloseMainWindow())
+                browser.WaitForExit(5_000);
         }
     }
 
@@ -301,15 +346,7 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
 
         public async Task ClickAsync(bool trial)
         {
-            if (name != "Finalizar compra")
-            {
-                var element = await RequireAsync(10_000, enabled: true);
-                if (trial) return;
-                ScrollToCenter(element);
-                element.Click();
-                return;
-            }
-
+            var finalizing = name == "Finalizar compra";
             for (var attempt = 0; ; attempt++)
             {
                 IWebElement? ready = null;
@@ -317,24 +354,35 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
                 {
                     await browser.WaitAsync(() =>
                     {
-                        var button = Find().SingleOrDefault(element => element.Displayed && element.Enabled);
-                        if (button is null) return false;
-                        ScrollToCenter(button);
+                        var element = Find().SingleOrDefault(candidate => candidate.Displayed && candidate.Enabled);
+                        if (element is null) return false;
                         if (browser.Driver.ExecuteScript("""
-                            const button = arguments[0];
-                            const r = button.getBoundingClientRect();
-                            const target = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-                            return !button.classList.contains('disabled') && button.contains(target);
-                            """, button) is not true)
+                            const element = arguments[0];
+                            element.scrollIntoView({block:'center', inline:'nearest'});
+                            const rect = element.getClientRects()[0];
+                            if (!rect || element.classList.contains('disabled')) return false;
+                            const left = Math.max(0, rect.left);
+                            const right = Math.min(window.innerWidth, rect.right);
+                            const top = Math.max(0, rect.top);
+                            const bottom = Math.min(window.innerHeight, rect.bottom);
+                            if (left >= right || top >= bottom) return false;
+                            const target = document.elementFromPoint(
+                                Math.floor((left + right) / 2), Math.floor((top + bottom) / 2));
+                            return element.contains(target);
+                            """, element) is not true)
                             return false;
 
-                        ready = button;
+                        ready = element;
                         return true;
-                    }, 25_000);
+                    }, finalizing ? 25_000 : 10_000);
+                }
+                catch (TimeoutException ex) when (finalizing)
+                {
+                    throw new BrowserClickBlockedException("O botão Finalizar compra não ficou livre para clicar. Nenhum clique foi enviado.", ex);
                 }
                 catch (TimeoutException ex)
                 {
-                    throw new BrowserClickBlockedException("O botão Finalizar compra não ficou livre para clicar. Nenhum clique foi enviado.", ex);
+                    throw new TimeoutException($"O controle não ficou livre para clicar: {name ?? selector}.", ex);
                 }
 
                 if (trial) return;
@@ -344,15 +392,16 @@ internal sealed class TorBrowser : IStoreBrowser, IDisposable
                     return;
                 }
                 catch (ElementClickInterceptedException) when (attempt == 0) { }
-                catch (ElementClickInterceptedException ex)
+                catch (ElementClickInterceptedException ex) when (finalizing)
                 {
                     throw new BrowserClickBlockedException("Outro elemento cobriu o botão Finalizar compra. Nenhum clique foi enviado.", ex);
                 }
+                catch (ElementClickInterceptedException ex)
+                {
+                    throw new TimeoutException($"Outro elemento cobriu o controle: {name ?? selector}.", ex);
+                }
             }
         }
-
-        private void ScrollToCenter(IWebElement element) =>
-            browser.Driver.ExecuteScript("arguments[0].scrollIntoView({block:'center', inline:'nearest'});", element);
     }
 }
 

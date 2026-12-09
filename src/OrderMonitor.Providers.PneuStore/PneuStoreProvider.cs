@@ -387,14 +387,21 @@ public sealed partial class PneuStoreProvider(
                 && !await drawer.IsVisibleAsync(); attempt++)
                 await Task.Delay(250, ct);
 
-            if (!IsAt(CartPath) && !await drawer.IsVisibleAsync())
+            if (!IsAt(CartPath) && !IsAt(Services) && !await drawer.IsVisibleAsync())
             {
                 var badge = page.Locate(CartBadge);
                 if (await ReadCartBadgeQuantityAsync() is > 0)
                 {
                     await CloseAccountMenuAsync(ct);
-                    await badge.ClickAsync();
-                    for (var attempt = 0; attempt < 12 && !IsAt(CartPath)
+                    if (!IsAt(CartPath) && !IsAt(Services) && !await drawer.IsVisibleAsync())
+                    {
+                        try { await badge.ClickAsync(); }
+                        catch (TimeoutException)
+                        {
+                            if (!IsAt(CartPath) && !IsAt(Services) && !await drawer.IsVisibleAsync()) throw;
+                        }
+                    }
+                    for (var attempt = 0; attempt < 12 && !IsAt(CartPath) && !IsAt(Services)
                         && !await drawer.IsVisibleAsync(); attempt++)
                         await Task.Delay(250, ct);
                 }
@@ -678,15 +685,14 @@ public sealed partial class PneuStoreProvider(
 
             await DismissCookieNoticeAsync();
             await report("Selecionando Pix à vista…", ct);
-            await ClickTextAsync(["Pix"], ct);
-            var action = await FindControlAsync(["Revisar compra", "Finalizar compra"], ct);
+            string[] pixLabels = ["Pix", "Pix à vista"];
+            await (await FindControlAsync(pixLabels, ct, Payment)).ClickAsync();
             if (await RemoveProtectAsync(ct))
-            {
-                await ClickTextAsync(["Pix"], ct);
-                action = await FindControlAsync(["Revisar compra", "Finalizar compra"], ct);
-            }
+                await (await FindControlAsync(pixLabels, ct, Payment)).ClickAsync();
 
-            if (string.Equals(Normalize(await action.TextAsync()), "Revisar compra", StringComparison.Ordinal))
+            var action = await FindControlAsync(["Revisar compra", "Finalizar compra"], ct, Payment);
+            if (string.Equals(Normalize(await action.TextAsync()), "Revisar compra", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(Normalize(await action.AttributeAsync("aria-label") ?? ""), "Revisar compra", StringComparison.OrdinalIgnoreCase))
             {
                 await report("Abrindo a revisão da compra…", ct);
                 if (!IsAt(Payment))
@@ -698,7 +704,7 @@ public sealed partial class PneuStoreProvider(
             var review = await WaitAsync<Review>("checkout",
                 value => value.Path == Payment && value.Method == "50", ct);
             var total = review.Validate(_item.ProductId, shipping);
-            var finalize = await FindControlAsync(["Finalizar compra"], ct);
+            var finalize = await FindControlAsync(["Finalizar compra"], ct, Payment);
             await finalize.ClickAsync(trial: true);
             var fresh = await ReadAsync<Review>("checkout");
             if (!IsAt(Payment) || fresh is null || fresh.Validate(_item.ProductId, shipping) != total
@@ -977,26 +983,30 @@ public sealed partial class PneuStoreProvider(
             throw new InvalidOperationException("A PneuStore não retornou os dados esperados do checkout.");
         }
 
-        private async Task<IStoreElement?> FindTextAsync(string text, string? route = null)
+        private async Task<IStoreElement?> FindTextAsync(string text, string? route = null, bool enabledOnly = false)
         {
             if (StorePath(page.Url) is null) return null;
             var target = JsonSerializer.Serialize(Normalize(text));
             var expectedRoute = JsonSerializer.Serialize(route);
             var found = await page.EvaluateAsync<bool>($$"""
                 () => {
-                    const text = {{target}};
+                    const text = {{target}}.toLowerCase();
                     const route = {{expectedRoute}};
+                    const enabledOnly = {{JsonSerializer.Serialize(enabledOnly)}};
                     if (location.origin !== {{JsonSerializer.Serialize(StoreUrl)}} ||
                         (route && location.pathname.replace(/\/$/, '') !== route)) return false;
-                    const normalize = value => value?.trim().replace(/\s+/g, ' ');
+                    const normalize = value => value?.trim().replace(/\s+/g, ' ').toLowerCase();
                     document.querySelectorAll('[data-order-monitor-control]').forEach(
                         node => node.removeAttribute('data-order-monitor-control'));
                     const visible = node => node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
+                    const available = node => visible(node) &&
+                        (!enabledOnly || !node.closest(':disabled,[aria-disabled="true"],[inert]'));
                     const matched = Array.from(document.querySelectorAll('button,[role=button],label,[role=radio],a'))
-                        .filter(node => visible(node) && normalize(node.innerText) === text);
+                        .filter(node => available(node) &&
+                            (normalize(node.innerText) === text || normalize(node.getAttribute('aria-label')) === text));
                     if (!matched.length) {
                         for (const node of document.querySelectorAll('span')) {
-                            if (visible(node) && normalize(node.innerText) === text && !node.children.length)
+                            if (available(node) && normalize(node.innerText) === text && !node.children.length)
                                 matched.push(node);
                         }
                     }
@@ -1009,16 +1019,18 @@ public sealed partial class PneuStoreProvider(
             return found ? page.Locate("[data-order-monitor-control]:visible") : null;
         }
 
-        private async Task<IStoreElement> FindControlAsync(string[] labels, CancellationToken ct)
+        private async Task<IStoreElement> FindControlAsync(string[] labels, CancellationToken ct, string? route = null)
         {
             for (var i = 0; i < 60; i++)
             {
                 ct.ThrowIfCancellationRequested();
+                if (route is not null && !IsAt(route))
+                    throw new InvalidOperationException("A PneuStore saiu da etapa de pagamento antes de liberar o próximo controle.");
                 foreach (var label in labels)
-                    if (await FindTextAsync(label) is { } element && await element.IsEnabledAsync()) return element;
+                    if (await FindTextAsync(label, route, enabledOnly: true) is { } element && await element.IsEnabledAsync()) return element;
                 await Task.Delay(250, ct);
             }
-            throw new InvalidOperationException($"A PneuStore não mostrou o controle esperado ({string.Join(" / ", labels)}).");
+            throw new InvalidOperationException($"A PneuStore não disponibilizou um controle habilitado e único ({string.Join(" / ", labels)}).");
         }
 
         private async Task ClickTextAsync(string[] labels, CancellationToken ct) =>

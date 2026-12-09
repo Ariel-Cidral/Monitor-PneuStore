@@ -282,15 +282,20 @@ public sealed class PneuStoreTests
                     <button onclick="location.href='/checkout/v2/payment'">Continuar</button>
                     """,
                 "/checkout/v2/payment" when reviewRequired => """
-                    <button aria-pressed="true">Pix</button>
+                    <button aria-pressed="true">PIX À VISTA</button>
                     <button aria-label="Excluir todos os Protects"
-                        onclick="fetch(location.pathname+'?remove',{method:'POST'}).then(() => this.remove())">remover</button>
-                    <button onclick="fetch(location.pathname+'?review',{method:'POST'}).then(() => {
+                        onclick="fetch(location.pathname+'?remove',{method:'POST'}).then(() => {
+                            document.querySelector('#review').disabled = false;
+                            this.remove();
+                        })">remover</button>
+                    <button disabled>Revisar compra</button>
+                    <button id="review" disabled aria-label="Revisar compra"
+                        onclick="fetch(location.pathname+'?review',{method:'POST'}).then(() => {
                         const final = document.createElement('button');
                         final.innerText='Finalizar compra';
                         final.onclick=()=>location.href='/checkout/v2/confirmation';
                         this.replaceWith(final);
-                    })">Revisar compra</button>
+                    })">Revisar</button>
                     """,
                 "/checkout/v2/payment" => """
                     <button onclick="fetch(location.pathname,{method:'POST'})">Pix</button>

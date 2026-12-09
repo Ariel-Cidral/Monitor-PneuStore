@@ -2,6 +2,8 @@
 using OrderMonitor.App;
 using OrderMonitor.Infrastructure;
 using OrderMonitor.Providers.PneuStore;
+using System.Security.Cryptography;
+using System.Text;
 
 var exportOnly = args.SequenceEqual(["--exportar-historico"]);
 var resumeCart = args.Contains("--retomar-carrinho");
@@ -39,9 +41,30 @@ try
             try
             {
 
-                var credentials = StoreCredentials.Load(Path.Combine(project.FullName, ".env"));
-                using var tor = useChrome ? null : new TorBrowser();
-                await using var chrome = useChrome ? new ChromeBrowser(data) : null;
+                var accounts = StoreCredentials.Load(Path.Combine(project.FullName, ".env"));
+                var rotate = accounts.Count > 1;
+                var credentials = accounts[0];
+                var browserData = data;
+                if (rotate)
+                {
+                    var rotationPath = Path.Combine(data, "pneustore-last-account");
+                    var accountIds = accounts.Select(account => Convert.ToHexString(
+                        SHA256.HashData(Encoding.UTF8.GetBytes(account.Email!.ToUpperInvariant())))).ToArray();
+                    var lastAccount = File.Exists(rotationPath) ? File.ReadAllText(rotationPath) : null;
+                    var lastIndex = Array.IndexOf(accountIds, lastAccount);
+                    if (resumeCart && lastAccount is not null && lastIndex < 0)
+                        throw new InvalidOperationException("A última conta selecionada foi removida do .env. Reconfigure essa conta para retomar seu carrinho.");
+                    var accountIndex = resumeCart && lastIndex >= 0 ? lastIndex : (lastIndex + 1) % accounts.Count;
+                    credentials = accounts[accountIndex];
+                    var accountId = accountIds[accountIndex];
+                    browserData = Path.Combine(data, "PneuStoreAccounts", accountId);
+                    File.WriteAllText(rotationPath + ".tmp", accountId);
+                    File.Move(rotationPath + ".tmp", rotationPath, overwrite: true);
+                    Console.WriteLine($"Conta {accountIndex + 1} de {accounts.Count} selecionada.");
+                }
+
+                using var tor = useChrome ? null : new TorBrowser(freshSession: rotate);
+                await using var chrome = useChrome ? new ChromeBrowser(browserData) : null;
                 IStoreBrowser browser = useChrome ? chrome! : tor!;
                 var settings = new SettingsStore(Path.Combine(data, "settings.json")).Load().Store;
                 settings.ProviderId = PneuStoreProvider.ProviderId;

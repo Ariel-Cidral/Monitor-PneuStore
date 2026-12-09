@@ -26,6 +26,10 @@ O monitor confirma a sessão na página inicial antes de mexer no carrinho. Se a
 
 Para habilitar o preenchimento do login, copie `.env.example` para `.env` e configure `ORDERMONITOR_PNEUSTORE_EMAIL` e `ORDERMONITOR_PNEUSTORE_PASSWORD`. Se as duas variáveis estiverem preenchidas no terminal, elas têm prioridade. Quando a loja pedir uma etapa adicional ou exibir outro formulário, conclua o login pela janela do navegador.
 
+Para alternar contas, repita o par de variáveis para cada conta no `.env`, na ordem desejada. As duas variáveis do terminal, quando preenchidas, selecionam uma única conta. A cada execução normal, o monitor passa para a conta seguinte, mesmo se o pedido falhar. Depois da última conta, volta para a primeira.
+
+Com `--chrome`, cada conta tem um perfil persistente. Com `--tor`, cada execução da rotação abre uma sessão privada nova. Feche o Tor Browser antes de iniciar. Use `--retomar-carrinho` para selecionar a última conta novamente. No Tor, o carrinho precisa estar salvo pela loja na conta para reaparecer após o login.
+
 O frete padrão é **Frete Normal**. Para usar outra opção de entrega disponível para o endereço salvo, crie `settings.json` na pasta de dados e informe o nome exibido pela loja:
 
 ```json

@@ -1,12 +1,12 @@
 ﻿namespace OrderMonitor.App;
 
-internal sealed class StoreCredentials
+internal sealed class StoreCredentials(string? email = null, string? password = null)
 {
     private const string EmailKey = "ORDERMONITOR_PNEUSTORE_EMAIL";
     private const string PasswordKey = "ORDERMONITOR_PNEUSTORE_PASSWORD";
 
-    public string? Email { get; private set; }
-    public string? Password { get; private set; }
+    public string? Email { get; } = email;
+    public string? Password { get; } = password;
 
     public async Task SignInAsync(OrderMonitor.Providers.PneuStore.IStoreBrowser page, CancellationToken ct)
     {
@@ -34,9 +34,16 @@ internal sealed class StoreCredentials
         await submit.ClickAsync();
     }
 
-    public static StoreCredentials Load(string path)
+    public static IReadOnlyList<StoreCredentials> Load(string path)
     {
-        var credentials = new StoreCredentials();
+        var email = Environment.GetEnvironmentVariable(EmailKey);
+        var password = Environment.GetEnvironmentVariable(PasswordKey);
+        if (!string.IsNullOrEmpty(email) && !string.IsNullOrEmpty(password))
+            return [new StoreCredentials(email, password)];
+
+        var accounts = new List<StoreCredentials>();
+        email = null;
+        password = null;
         if (File.Exists(path))
         {
             foreach (var rawLine in File.ReadLines(path))
@@ -51,20 +58,33 @@ internal sealed class StoreCredentials
                 if (value.Length >= 2 && value[0] is '\'' or '"' && value[^1] == value[0])
                     value = value[1..^1];
 
-                if (key == EmailKey) credentials.Email = value;
-                if (key == PasswordKey) credentials.Password = value;
+                if (key != EmailKey && key != PasswordKey) continue;
+                if ((key == EmailKey && email is not null) || (key == PasswordKey && password is not null))
+                    throw new InvalidOperationException("Complete cada par de e-mail e senha no .env antes de adicionar outra conta.");
+
+                if (key == EmailKey) email = value;
+                else password = value;
+
+                if (email is not null && password is not null)
+                {
+                    accounts.Add(new StoreCredentials(email, password));
+                    email = null;
+                    password = null;
+                }
             }
         }
 
-        var email = Environment.GetEnvironmentVariable(EmailKey);
-        var password = Environment.GetEnvironmentVariable(PasswordKey);
-        if (!string.IsNullOrEmpty(email) && !string.IsNullOrEmpty(password))
+        if (accounts.Count == 0) return [new StoreCredentials(email, password)];
+        if (accounts.Count > 1 || email is not null || password is not null)
         {
-            credentials.Email = email;
-            credentials.Password = password;
+            if (email is not null || password is not null
+                || accounts.Any(account => string.IsNullOrWhiteSpace(account.Email) || string.IsNullOrEmpty(account.Password)))
+                throw new InvalidOperationException("Preencha o e-mail e a senha de cada conta no .env.");
+            if (accounts.Select(account => account.Email).Distinct(StringComparer.OrdinalIgnoreCase).Count() != accounts.Count)
+                throw new InvalidOperationException("Configure cada e-mail apenas uma vez no .env.");
         }
 
-        return credentials;
+        return accounts;
     }
 }
 

@@ -5,6 +5,7 @@ publish/
 *.db
 *.db-*
 /.env
+/contas.txt
 *.har
 *.xlsx
 __pycache__/
